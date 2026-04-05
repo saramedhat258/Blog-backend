@@ -4,49 +4,39 @@ const AppError = require('../utils/AppError');
 
 const getAllPosts = async (req, res, next) => {
   try {
-    
     const userGroups = await Group.find({
-      $or: [
-        { members: req.user._id }, 
-        { admins: req.user._id },  
-      ],
-    }).select('_id'); 
+      $or: [{ members: req.user._id }, { admins: req.user._id }],
+    }).select('_id');
+
     const groupIds = userGroups.map((g) => g._id);
 
-    let query;
+    let filter;
     if (req.user.role === 'super-admin') {
-      query = Post.find({});
+      filter = {};
     } else {
-      query = Post.find({
-        $or: [
-          { group: null },           
-          { group: { $in: groupIds } }, 
-        ],
-      });
+      filter = {
+        $or: [{ group: null }, { group: { $in: groupIds } }],
+      };
     }
 
-    const page = parseInt(req.query.page) || 1;   
-    const limit = parseInt(req.query.limit) || 10; 
-    const skip = (page - 1) * limit; 
+    const page = parseInt(req.query.page) || 1;
+    const limit = parseInt(req.query.limit) || 10;
+    const skip = (page - 1) * limit;
 
-    const posts = await query
-      .populate('author', 'username email')  
-      .populate('group', 'name')             
-      .sort('-createdAt')                    
-      .skip(skip)
-      .limit(limit);
-
-    const total = await Post.countDocuments(query.getFilter());
+    const [posts, total] = await Promise.all([
+      Post.find(filter)
+        .populate('author', 'username email')
+        .populate('group', 'name')
+        .sort('-createdAt')
+        .skip(skip)
+        .limit(limit),
+      Post.countDocuments(filter),
+    ]);
 
     res.status(200).json({
       status: 'success',
       results: posts.length,
-      pagination: {
-        page,
-        limit,
-        total,
-        pages: Math.ceil(total / limit),
-      },
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
       data: { posts },
     });
   } catch (error) {
@@ -76,27 +66,17 @@ const getPost = async (req, res, next) => {
       .populate('author', 'username email')
       .populate('group', 'name admins members');
 
-    if (!post) {
-      return next(new AppError('No post found with this ID', 404));
-    }
+    if (!post) return next(new AppError('No post found with this ID', 404));
 
-    
     if (post.group && req.user.role !== 'super-admin') {
-      const group = post.group; 
-      const hasAccess =
-        group.isAdmin(req.user._id) || group.isMember(req.user._id);
-
+      const group = post.group;
+      const hasAccess = group.isAdmin(req.user._id) || group.isMember(req.user._id);
       if (!hasAccess) {
-        return next(
-          new AppError('You do not have access to this group post', 403)
-        );
+        return next(new AppError('You do not have access to this group post', 403));
       }
     }
 
-    res.status(200).json({
-      status: 'success',
-      data: { post },
-    });
+    res.status(200).json({ status: 'success', data: { post } });
   } catch (error) {
     next(error);
   }
@@ -106,24 +86,12 @@ const createPost = async (req, res, next) => {
   try {
     const { title, content, group: groupId } = req.body;
 
-    
     if (groupId) {
       const group = await Group.findById(groupId);
+      if (!group) return next(new AppError('Group not found', 404));
 
-      if (!group) {
-        return next(new AppError('Group not found', 404));
-      }
-
-      
-      if (req.user.role !== 'super-admin') {
-        if (!group.canUserPost(req.user._id)) {
-          return next(
-            new AppError(
-              'You do not have permission to post in this group',
-              403
-            )
-          );
-        }
+      if (req.user.role !== 'super-admin' && !group.canUserPost(req.user._id)) {
+        return next(new AppError('You do not have permission to post in this group', 403));
       }
     }
 
@@ -133,17 +101,13 @@ const createPost = async (req, res, next) => {
       title,
       content,
       images,
-      author: req.user._id, 
+      author: req.user._id,
       group: groupId || null,
     });
 
-    
     await post.populate('author', 'username email');
 
-    res.status(201).json({
-      status: 'success',
-      data: { post },
-    });
+    res.status(201).json({ status: 'success', data: { post } });
   } catch (error) {
     next(error);
   }
@@ -152,13 +116,8 @@ const createPost = async (req, res, next) => {
 const updatePost = async (req, res, next) => {
   try {
     const post = await Post.findById(req.params.id);
+    if (!post) return next(new AppError('No post found with this ID', 404));
 
-    if (!post) {
-      return next(new AppError('No post found with this ID', 404));
-    }
-
-    
-    
     const isOwner = post.author.toString() === req.user._id.toString();
     const isSuperAdmin = req.user.role === 'super-admin';
 
@@ -166,22 +125,17 @@ const updatePost = async (req, res, next) => {
       return next(new AppError('You can only update your own posts', 403));
     }
 
-    
     const { title, content } = req.body;
     const updateData = {};
     if (title) updateData.title = title;
     if (content) updateData.content = content;
 
-    const updatedPost = await Post.findByIdAndUpdate(
-      req.params.id,
-      updateData,
-      { new: true, runValidators: true }
-    ).populate('author', 'username email');
+    const updatedPost = await Post.findByIdAndUpdate(req.params.id, updateData, {
+      new: true,
+      runValidators: true,
+    }).populate('author', 'username email');
 
-    res.status(200).json({
-      status: 'success',
-      data: { post: updatedPost },
-    });
+    res.status(200).json({ status: 'success', data: { post: updatedPost } });
   } catch (error) {
     next(error);
   }
@@ -190,10 +144,7 @@ const updatePost = async (req, res, next) => {
 const deletePost = async (req, res, next) => {
   try {
     const post = await Post.findById(req.params.id);
-
-    if (!post) {
-      return next(new AppError('No post found with this ID', 404));
-    }
+    if (!post) return next(new AppError('No post found with this ID', 404));
 
     const isOwner = post.author.toString() === req.user._id.toString();
     const isSuperAdmin = req.user.role === 'super-admin';
@@ -204,20 +155,10 @@ const deletePost = async (req, res, next) => {
 
     await Post.findByIdAndDelete(req.params.id);
 
-    res.status(204).json({
-      status: 'success',
-      data: null,
-    });
+    res.status(204).send();
   } catch (error) {
     next(error);
   }
 };
 
-module.exports = {
-  getAllPosts,
-  getMyPosts,
-  getPost,
-  createPost,
-  updatePost,
-  deletePost,
-};
+module.exports = { getAllPosts, getMyPosts, getPost, createPost, updatePost, deletePost };
